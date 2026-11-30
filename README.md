@@ -1,4 +1,8 @@
+# NOTE -- I've made this repo public but the extension is still a prototype and I wouldn't recommend using it yet. But feel free to fork it if you want to.
+
 # shell-background
+
+
 
 Explicit background shell jobs in [pi](https://github.com/earendil-works/pi). Pass `background: true` to launch a command and get its job ID immediately. Foreground calls wait for completion unless **you** transfer one with `/bg`.
 
