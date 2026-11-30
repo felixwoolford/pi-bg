@@ -17,7 +17,12 @@ import { DELIVERY_TYPE, READY_TYPE, STEERING_TYPE } from "../src/format.ts";
 // (e.g. a global deliverResults:false silences the delivery assertions).
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "sbg-agentdir-"));
 
-type AnyTool = { name: string; execute: (...a: any[]) => Promise<any> };
+type AnyTool = {
+  name: string;
+  description: string;
+  promptGuidelines?: string[];
+  execute: (...a: any[]) => Promise<any>;
+};
 type AnyHandler = (event: any, ctx: any) => any;
 
 interface Harness {
@@ -364,6 +369,52 @@ test("deliverResults: false finishes the job without pushing a message into the 
     await rmDir(regDir);
   }
 });
+
+for (const [mode, hasUI, deliverResults] of [
+  ["interactive", true, true],
+  ["headless", false, true],
+  ["interactive without automatic delivery", true, false],
+] as const) {
+  test(`background wait guidance: ${mode}`, async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "sbg-guidance-"));
+    const { id: sid, regDir } = uniqueSession();
+    const h = harness();
+    const ctx = makeCtx(cwd, hasUI, sid);
+    try {
+      mkdirSync(join(cwd, ".pi"), { recursive: true });
+      writeFileSync(join(cwd, ".pi", "shell-background.json"), JSON.stringify({ maxBackground: 1, deliverResults }));
+      shellBackground(h.pi);
+      await h.handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
+      const bash = h.tools.get("bash")!;
+      const guidance = bash.promptGuidelines!.join("\n");
+      const statusDescription = h.tools.get("shell_status")!.description;
+      const started = await bash.execute("start", { command: "sleep 10", background: true }, undefined, undefined, ctx);
+      const refused = await bash.execute("retry", { command: "sleep 10", background: true }, undefined, undefined, ctx);
+      const receipt = started.content[0].text;
+      assert.match(receipt, /still running, not completed or verified/);
+      assert.equal(refused.isError, true);
+
+      if (hasUI && deliverResults) {
+        assert.match(guidance, /return control\. The result will arrive automatically without requiring another user message/);
+        assert.doesNotMatch(guidance, /shell_status \{id, wait/);
+        assert.doesNotMatch(statusDescription, /\bwait\b/);
+        assert.match(receipt, /one short notice announces completion; the full result follows/);
+        assert.match(receipt, /Use shell_status for progress\.$/);
+        assert.match(refused.content[0].text, /Retry after a background job finishes/);
+        assert.doesNotMatch(refused.content[0].text, /\bwait\b/);
+      } else {
+        assert.match(guidance, /shell_status \{id, wait: N\}/);
+        assert.match(statusDescription, /Pass wait .* to block/);
+        assert.match(receipt, /shell_status \{id: "bg-1", wait: 60\}/);
+        assert.match(refused.content[0].text, /wait for one with shell_status/);
+      }
+    } finally {
+      await teardown(h, ctx);
+      await rmDir(cwd);
+      await rmDir(regDir);
+    }
+  });
+}
 
 test("maxBackground: an explicit background request over the cap is refused, not the command", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "sbg-cap1-"));

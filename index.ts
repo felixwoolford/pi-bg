@@ -192,7 +192,9 @@ export default function shellBackground(pi: ExtensionAPI) {
       return {
         content: [{ type: "text", text:
           `${n} background command${n === 1 ? " is" : "s are"} already running (maxBackground = ${settings.maxBackground}). ` +
-          `shell_kill one you no longer need, wait for one with shell_status {id, wait}, or run this in the foreground without background:true.` }],
+          (ctx.hasUI && settings.deliverResults
+            ? `Retry after a background job finishes, use shell_kill on a job you no longer need, or run this command in the foreground without background:true.`
+            : `shell_kill one you no longer need, wait for one with shell_status {id, wait}, or run this in the foreground without background:true.`) }],
         details: { running: n, limit: settings.maxBackground },
         isError: true,
       };
@@ -318,10 +320,13 @@ export default function shellBackground(pi: ExtensionAPI) {
     const backgroundLine =
       `Foreground commands wait for completion; there is no automatic backgrounding. ` +
       `Prefer background:true for servers/watchers and tasks whose result is not needed before your next action. ` +
-      `Await prerequisite results before depending on them, whether returned directly, delivered automatically, or collected with shell_status {id, wait: N}. ` +
+      (hasUI && settings.deliverResults
+        ? `Await prerequisite results before depending on them. Use shell_status {id} without wait to check progress. ` +
+          `If a job is still running and no independent work remains, tell the user what’s pending and return control. The result will arrive automatically without requiring another user message. `
+        : `Await prerequisite results before depending on them, whether returned directly, delivered automatically, or collected with shell_status {id, wait: N}. `) +
       (!hasUI
         ? `This is a headless run: nothing is delivered after your turn, so collect background results within this same turn.`
-        : `Choose how background completion reaches you: by default, one short notice during your work, then full output when you finish unless collected first; choose steer for full output sooner, or followUp for full output later without a notice. The user can transfer a running foreground call with /bg, optionally adding steering instructions. A running job is not a successful result.`);
+        : `Choose how background completion reaches you: by default, one short notice during your work, then full output when you finish unless collected first; choose steer for full output sooner, or followUp for full output later without a notice. The user can transfer a running foreground call with /bg. A running job is not a successful result.`);
     const guidelines = [
       ...(Array.isArray((original as { promptGuidelines?: unknown }).promptGuidelines)
         ? ((original as { promptGuidelines?: string[] }).promptGuidelines as string[])
@@ -366,7 +371,7 @@ export default function shellBackground(pi: ExtensionAPI) {
     } as never);
   }
 
-  pi.registerTool({
+  const shellStatusTool = {
     name: "shell_status",
     label: "Background shell status",
     promptSnippet: "Check or collect a backgrounded command",
@@ -415,7 +420,7 @@ export default function shellBackground(pi: ExtensionAPI) {
         structuredContent: structured(job),
       };
     },
-  });
+  };
 
   pi.registerTool({
     name: "shell_kill",
@@ -561,6 +566,12 @@ export default function shellBackground(pi: ExtensionAPI) {
     registry = new JobRegistry(join(ROOT, key));
     registry.load();
     registerBash(ctx.cwd, ctx.hasUI);
+    pi.registerTool({
+      ...shellStatusTool,
+      description: ctx.hasUI && settings.deliverResults
+        ? "Report a background command’s current status and output tail by id, or list all background commands in this session when no id is given. Finished results survive until the session ends."
+        : shellStatusTool.description,
+    });
     widget.render(ctx);
     adoptRunning(ctx);
     // Completed-but-uncollected results also survive reloads, including jobs

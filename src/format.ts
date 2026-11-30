@@ -120,7 +120,7 @@ export function backgroundedResult(input: BackgroundedInput): BackgroundedResult
             : input.delivery === "steer"
               ? "The full result arrives at the next safe opportunity, even while you are working."
               : "The full result arrives after your current work, without an earlier notice.",
-          `Use ${input.collectWith} for progress or to explicitly wait for a result.`,
+          `Use ${input.collectWith} for progress.`,
         ]
       : [
           "Automatic result delivery is disabled.",
