@@ -44,6 +44,13 @@ export function deliveryLabel(delivery: DeliveryMode): string {
   return delivery === "followUp" ? "follow-up" : delivery;
 }
 
+/** Display the stored command without clipping it or interpreting terminal controls. */
+export function formatJobCommand(job: Job): string {
+  const command = job.command.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (ch) =>
+    `\\x${ch.charCodeAt(0).toString(16).padStart(2, "0")}`);
+  return `${header(job)}\n${command}`;
+}
+
 /** A roster of background jobs for shell_status with no id. */
 export function formatList(jobs: Job[]): string {
   if (jobs.length === 0) return "No background commands this session.";

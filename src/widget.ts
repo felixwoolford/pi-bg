@@ -110,7 +110,7 @@ export function buildWidgetLines(jobs: Job[], theme: WidgetTheme, now: number): 
   const running = visible.filter((j) => j.status === "running").length;
   const ready = visible.filter((j) => j.status !== "running" && !j.delivered).length;
   const title = ` ⚙ shell-bg · ${running} running · ${ready} ready `;
-  const hint = " /shell-bg ";
+  const hint = " /shell-bg <id> ";
   const pad = Math.max(1, WIDTH - title.length - hint.length);
   const lines = [dim(`╭${title}${"─".repeat(pad)}${hint}╮`)];
 

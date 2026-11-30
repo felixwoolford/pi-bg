@@ -40,7 +40,7 @@ import { spawnToFile, killTree } from "./src/spawn.ts";
 import { readTail } from "./src/tail.ts";
 import { buildEnv } from "./src/env.ts";
 import { DEFAULT_SETTINGS, loadSettings, type ShellBgSettings } from "./src/config.ts";
-import { backgroundedResult, STEERING_TYPE, formatResult, formatList, header } from "./src/format.ts";
+import { backgroundedResult, STEERING_TYPE, formatResult, formatJobCommand, formatList, header } from "./src/format.ts";
 import { createDeliveryController } from "./src/delivery.ts";
 import { sanitizeOutput } from "./src/sanitize.ts";
 import { readFull } from "./src/tail.ts";
@@ -477,22 +477,32 @@ export default function shellBackground(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("shell-bg", {
-    description: "Background shell jobs: /shell-bg [kill <id>]",
+    description: "List jobs, show a full command, or stop a job: /shell-bg [<id> | kill <id>]",
     handler: async (args, ctx: UiContext) => {
       if (!ctx.hasUI || !registry) return;
-      const [verb, id] = (args ?? "").trim().split(/\s+/);
-      if (verb === "kill" && id) {
-        const job = registry.get(id);
-        if (job && job.status === "running") {
-          job.killedByUs = true;
-          killTree(job.pid);
-          ctx.ui.notify(`Killing ${job.id}.`, "info");
-        } else {
-          ctx.ui.notify(job ? `${id} already ${job.status}.` : `No job "${id}".`, "warning");
-        }
+      const [first, second, ...extra] = (args ?? "").trim().split(/\s+/);
+      if (!first) {
+        ctx.ui.notify(formatList(registry.all()), "info");
         return;
       }
-      ctx.ui.notify(formatList(registry.all()), "info");
+      const kill = first === "kill";
+      const id = kill ? second : first;
+      if (!id || !/^(bg|fg)-\d+$/.test(id) || extra.length || (!kill && second)) {
+        ctx.ui.notify("Usage: /shell-bg [<id> | kill <id>]", "warning");
+        return;
+      }
+      const job = registry.get(id);
+      if (!job) {
+        ctx.ui.notify(`No job "${id}".`, "warning");
+      } else if (!kill) {
+        ctx.ui.notify(formatJobCommand(job), "info");
+      } else if (job.status === "running") {
+        job.killedByUs = true;
+        killTree(job.pid);
+        ctx.ui.notify(`Killing ${job.id}.`, "info");
+      } else {
+        ctx.ui.notify(`${id} already ${job.status}.`, "warning");
+      }
     },
   });
 

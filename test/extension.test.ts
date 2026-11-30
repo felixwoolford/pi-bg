@@ -163,6 +163,52 @@ test("foreground commands return success, failure, timeout and abort without dup
   }
 });
 
+test("/shell-bg <id> shows the whole command for running and finished jobs", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "sbg-inspect-"));
+  const { id: sid, regDir } = uniqueSession();
+  const h = harness();
+  const ctx = makeCtx(cwd, true, sid);
+  const notices: { message: string; level?: string }[] = [];
+  ctx.ui.notify = (message, level) => { notices.push({ message, level }); };
+  const command = "printf '%s\\n' 'a deliberately long description  with extra spaces for the preview'\n" +
+    "  while [ ! -f finish ]; do sleep 0.02; done\n" +
+    "echo final-marker";
+  try {
+    shellBackground(h.pi);
+    await h.handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
+    const show = h.commands.get("shell-bg")!.handler;
+    await h.tools.get("bash")!.execute("start", { command, background: true }, undefined, undefined, ctx);
+
+    await show("", ctx);
+    assert.match(notices.at(-1)!.message, /bg-1.*…/);
+    assert.doesNotMatch(notices.at(-1)!.message, /final-marker/);
+    await show(" bg-1 ", ctx);
+    const running = notices.at(-1)!;
+    assert.equal(running.level, "info");
+    assert.match(running.message, /^\[bg-1 · running/);
+    assert.equal(running.message.slice(running.message.indexOf("\n") + 1), command);
+    assert.equal(h.sent.length, 0, "inspection is UI-only");
+
+    await show("bg-999", ctx);
+    assert.deepEqual(notices.at(-1), { message: 'No job "bg-999".', level: "warning" });
+    await show("kill bg-1 extra", ctx);
+    assert.match(notices.at(-1)!.message, /^Usage:/);
+
+    writeFileSync(join(cwd, "finish"), "");
+    await waitFor(() => JSON.parse(readFileSync(join(regDir, "bg-1.json"), "utf8")).status === "done", 2000);
+    await show("bg-1", ctx);
+    const done = notices.at(-1)!.message;
+    assert.match(done, /^\[bg-1 · done/);
+    assert.equal(done.slice(done.indexOf("\n") + 1), command);
+    await show("kill bg-1", ctx);
+    assert.equal(notices.at(-1)!.message, "bg-1 already done.");
+  } finally {
+    await teardown(h, ctx);
+    await rmDir(cwd);
+    await rmDir(regDir);
+  }
+});
+
 test("jobs register only on backgrounding, with independent counters that survive reload", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "sbg-bg-"));
   const { id: sid, regDir } = uniqueSession();
@@ -215,6 +261,13 @@ test("jobs register only on backgrounding, with independent counters that surviv
     const nextMoving = b.tools.get("bash")!.execute("next-transfer", { command: "sleep 10" }, undefined, undefined, ctxB);
     await b.commands.get("bg")!.handler("", ctxB);
     assert.equal((await nextMoving).details.id, "fg-2");
+    const notices: string[] = [];
+    ctxB.ui.notify = (message) => { notices.push(message); };
+    const show = b.commands.get("shell-bg")!.handler;
+    await show("fg-1", ctxB);
+    assert.match(notices.at(-1)!, /^\[fg-1 · running[^\n]*\necho before; touch ready; sleep 10$/);
+    await show("kill fg-2", ctxB);
+    assert.equal(notices.at(-1), "Killing fg-2.");
     const killed = await b.tools.get("shell_kill")!.execute("kill", { id: "fg-1" });
     assert.equal(killed.details.id, "fg-1");
     await waitFor(async () => (await b.tools.get("shell_status")!.execute("status", { id: "fg-1" })).details.status === "killed", 6000);

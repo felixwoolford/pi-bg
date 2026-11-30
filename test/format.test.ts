@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { formatResult } from "../src/format.ts";
+import { formatJobCommand, formatResult } from "../src/format.ts";
 import type { Job } from "../src/types.ts";
 
 function job(over: Partial<Job> = {}): Job {
@@ -26,6 +26,12 @@ function job(over: Partial<Job> = {}): Job {
     ...over,
   };
 }
+
+test("command inspection escapes terminal controls without collapsing source lines", () => {
+  const command = "echo '\x1b[31mred\x9b0m\rtext'\n\techo end";
+  assert.equal(formatJobCommand(job({ command })),
+    "[bg-1 · done · exit 0 · 4.2s]\necho '\\x1b[31mred\\x9b0m\\x0dtext'\n\techo end");
+});
 
 test("results include command output", () => {
   const dir = mkdtempSync(join(tmpdir(), "sbg-fmt-"));

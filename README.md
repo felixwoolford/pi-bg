@@ -18,7 +18,9 @@ shell_kill { id: "bg-1" }                           # kill the job's process tre
 
 Prefer explicit backgrounding for servers, watchers, and tasks independent of the agent's next action. Keep prerequisite builds, installs, migrations, and checks in the foreground, or collect their background result before relying on it. A returned job ID is not evidence of success.
 
-`/shell-bg` lists jobs; `/shell-bg kill bg-1` stops one.
+- `/shell-bg` lists jobs with short command previews.
+- `/shell-bg bg-1` shows the full command in the chat, even after the job finishes. Use `/shell-bg fg-1` for a job transferred with `/bg`.
+- `/shell-bg kill bg-1` stops a running job.
 
 ### Background and steer a running call
 
