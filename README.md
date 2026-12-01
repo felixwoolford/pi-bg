@@ -1,4 +1,6 @@
-# NOTE -- I've made this repo public but the extension is still a prototype and I wouldn't recommend using it yet. But feel free to fork it if you want to.
+# NOTE -- I've made this repo public but the extension is still a prototype and I wouldn't recommend using it yet. But feel free to fork it if you want to. 
+
+Similar to my transparent-compact extension, this is being designed to help lightweight models manage organising background processes better.
 
 # shell-background
 
