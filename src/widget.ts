@@ -70,6 +70,8 @@ function icon(job: Job): string {
       return "✓";
     case "failed":
       return "✗";
+    case "unknown":
+      return "?";
     default:
       return "◼";
   }

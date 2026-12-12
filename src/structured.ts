@@ -7,9 +7,9 @@
  * (up to 1 MiB of output, not the model-facing tail). This package replaces
  * that tool, so it has to speak the same shape or every script that reads
  * `result.exit_code` breaks the moment it is installed. The fields pi's bash
- * has are kept with the same names and meanings; `status` and `job_id` are
- * added because a command here can still be running when the tool returns —
- * in which case `exit_code` is absent, which is how a script tells.
+ * has are kept with the same names and meanings. `status` distinguishes
+ * running jobs from finished jobs with no recorded exit; `job_id` identifies a
+ * background job and `kill_reason` explains stops initiated by this extension.
  */
 import { Type, type Static } from "typebox";
 import type { Execution } from "./types.ts";
@@ -23,7 +23,7 @@ export const bashOutputSchema = Type.Object({
   }),
   truncated: Type.Boolean({ description: "Whether `output` omits part of the command output" }),
   full_output_path: Type.Optional(Type.String({ description: "The log file with the complete output, when truncated" })),
-  exit_code: Type.Optional(Type.Number({ description: "Absent while the command is still running in the background" })),
+  exit_code: Type.Optional(Type.Number({ description: "Absent while running or when no exit status is available" })),
   wall_time_seconds: Type.Number(),
   status: Type.Union([
     Type.Literal("running"),
@@ -31,7 +31,15 @@ export const bashOutputSchema = Type.Object({
     Type.Literal("failed"),
     Type.Literal("killed"),
     Type.Literal("orphaned"),
+    Type.Literal("unknown", { description: "The process is gone but its exit status was not recorded" }),
   ]),
+  kill_reason: Type.Optional(Type.Union([
+    Type.Literal("timeout"),
+    Type.Literal("aborted"),
+    Type.Literal("agent"),
+    Type.Literal("user"),
+    Type.Literal("shutdown"),
+  ], { description: "Why shell-background stopped the command; absent for outside signals" })),
   job_id: Type.Optional(Type.String({ description: "Present only after backgrounding; pass to shell_status to collect or check the job" })),
 });
 
@@ -47,6 +55,7 @@ export function buildStructured(job: Execution, full: FullOutput, now: number = 
     ...(job.status !== "running" && typeof job.exitCode === "number" ? { exit_code: job.exitCode } : {}),
     wall_time_seconds: Math.round(Math.max(0, end - job.startedAt) / 100) / 10,
     status: job.status,
+    ...(job.status === "killed" && job.killReason ? { kill_reason: job.killReason } : {}),
     ...(job.id ? { job_id: job.id } : {}),
   };
 }

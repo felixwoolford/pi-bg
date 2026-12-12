@@ -48,15 +48,16 @@ export function spawnToFile(
 }
 
 /** Kill the detached POSIX process group, matching Pi's immediate cancellation. */
-export function killTree(pid: number | null | undefined): void {
-  if (!pid || pid <= 0) return;
+export function killTree(pid: number | null | undefined): boolean {
+  if (!pid || pid <= 0) return false;
   try {
-    process.kill(-pid, "SIGKILL");
+    return process.kill(-pid, "SIGKILL");
   } catch {
     try {
-      process.kill(pid, "SIGKILL");
+      return process.kill(pid, "SIGKILL");
     } catch {
       // The process is already gone or cannot be signalled.
+      return false;
     }
   }
 }

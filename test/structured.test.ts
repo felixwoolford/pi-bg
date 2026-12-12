@@ -44,3 +44,15 @@ test("buildStructured mirrors pi's bash fields and adds status and job_id; exit_
   assert.equal(cut.full_output_path, "/l/bg-1.log");
   assert.equal(cut.exit_code, 1);
 });
+
+test("structured results omit unavailable exits and only include a confirmed stop reason", () => {
+  const output = { content: "", truncated: false, bytes: 0 };
+  const unknown = buildStructured(job({ status: "unknown", exitCode: null }), output);
+  assert.equal(unknown.status, "unknown");
+  assert.equal("exit_code" in unknown, false);
+  const requested = job({ status: "running", exitCode: null, killReason: "timeout" });
+  assert.equal("kill_reason" in buildStructured(requested, output), false);
+  const killed = buildStructured({ ...requested, status: "killed", exitCode: 137 }, output);
+  assert.equal(killed.kill_reason, "timeout");
+  assert.equal("kill_reason" in buildStructured(job({ status: "killed", signal: "SIGTERM" }), output), false);
+});

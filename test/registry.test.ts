@@ -50,13 +50,15 @@ test("persist writes a sidecar and load restores + continues the counter", () =>
     r1.persist(j);
     assert.ok(readdirSync(dir).some((f) => f === "bg-1.json"));
 
-    // Fresh registry over the same dir: reconcile the dead running job to done,
-    // and keep numbering after the highest restored id.
+    // Reconcile a dead process without assuming success, and keep numbering
+    // after the highest restored id.
     const r2 = new JobRegistry(dir);
     r2.load();
     const restored = r2.get("bg-1");
     assert.ok(restored);
-    assert.equal(restored!.status, "done", "a running job with a dead pid settles");
+    assert.equal(restored!.status, "unknown");
+    assert.equal(restored!.exitCode, null);
+    assert.equal(r2.running().length, 0);
     assert.equal(restored!.background, true);
     assert.equal(restored!.delivery, "followUp");
     assert.equal(restored!.notified, true);
@@ -165,6 +167,20 @@ test("legacy automatically backgrounded jobs retain their IDs and foreground pro
     assert.equal(restored.get("fg-3")?.delivery, "notify");
     assert.equal(restored.get("fg-3")?.notified, false);
     assert.equal(restored.register(restored.createExecution("echo new", "/x"), true).id, "fg-4");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("load corrects a legacy sidecar that called an unrecorded exit done", () => {
+  const dir = baseDir();
+  try {
+    const first = new JobRegistry(dir);
+    const legacy = first.register(first.createExecution("echo old", "/x"), false);
+    first.persist({ ...legacy, status: "done", exitCode: null });
+    const restored = new JobRegistry(dir);
+    restored.load();
+    assert.equal(restored.get(legacy.id)?.status, "unknown");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

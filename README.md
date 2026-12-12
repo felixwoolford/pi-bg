@@ -76,9 +76,11 @@ Each call can choose `delivery`. The tool schema explains each choice in plain E
 
 All three deliver the full result immediately if Pi's `ctx.isIdle()` reports that the agent is idle. Activity comes from Pi directly, not extension-maintained lifecycle flags. A safe opportunity during work is the end of the current tool batch, before the next model request. A follow-up arrives when the agent would otherwise finish and return control to you; it does not wait for your next message.
 
-Ready notices contain job IDs, not command output. Several ready jobs share one short steering notice. The notice is sent **once per job**, never repeatedly until acknowledged. A notice does not consume the full result.
+Ready notices contain job IDs and outcomes (for example, `bg-1 failed (exit 1)`), not command output. Several ready jobs share one short steering notice. The notice is sent **once per job**, never repeatedly until acknowledged. A notice does not consume the full result.
 
 Collecting a finished job with `shell_status` suppresses its automatic full-result delivery, even after a ready notice. Full follow-ups are assembled from the still-uncollected results at the delivery boundary, not queued irrevocably in advance. Polling a running job does not cancel its eventual delivery. The delivery choice and notice state survive `/reload`, including completed results awaiting a follow-up.
+
+Pi passes automatic results and notices to the model as user-role messages. The extension identifies itself as the source and wraps them in `shell_background_result` or `shell_background_notice` tags. Full results end with the job's actual outcome. Tag-like text in delivered output is escaped so it can't be mistaken for a wrapper delimiter; command output is still untrusted data.
 
 In interactive sessions with automatic delivery enabled, no status check is required. Use `shell_status` for progress or to explicitly wait for a result.
 
@@ -90,17 +92,17 @@ Set `deliverResults: false` to disable all automatic completion delivery and rea
 
 The extension replaces Pi's bash execution to support returning before a command finishes. It reuses Pi's shell resolution, working directory, managed-bin PATH, and `PI_*` session variables. Inherited editor, pager, prompt, CI, and terminal settings are left alone.
 
-Commands run in detached POSIX process groups. Timeout, cancellation, `shell_kill`, and session shutdown kill the whole group with `SIGKILL`, matching Pi's immediate process-tree cancellation. Foreground calls retain only private in-memory state for execution and cleanup; they are not persisted as jobs.
+Commands run in detached POSIX process groups. Timeout, cancellation, `shell_kill`, `/shell-bg kill`, and session shutdown kill the whole group with `SIGKILL`, matching Pi's immediate process-tree cancellation. Results distinguish a timeout, turn abort, tool stop, user stop, and session shutdown. If the command was signalled from outside the extension, the result shows the signal without assigning a stop reason. Foreground calls retain only private in-memory state for execution and cleanup; they are not persisted as jobs.
 
 Stdout and stderr share a log file descriptor from launch, preserving output from before a command backgrounds. Model-facing results contain the last `tailBytes` bytes (64 KiB by default), with a path to the full log when truncated. ANSI escapes and control characters are cleaned, and carriage-return progress redraws are collapsed to their final frame. There is no line filtering, deduplication, or JSON test-report rewriting. The log on disk keeps the original bytes.
 
-Programmatic callers receive Pi-compatible `structuredContent`: `output`, `truncated`, optional `full_output_path`, `exit_code`, and `wall_time_seconds`, plus `status` and an optional `job_id`. Only backgrounded commands have a `job_id`; `exit_code` is absent while running. Structured output is bounded to 1 MiB, retaining the head and tail when truncated. Background tool-result details use `fromForeground`, replacing the old `auto` flag.
+Programmatic callers receive Pi-compatible `structuredContent`: `output`, `truncated`, optional `full_output_path`, `exit_code`, and `wall_time_seconds`, plus `status`, `job_id` for backgrounded commands, and `kill_reason` for stops attributed to this extension. `exit_code` is absent while running or when the exit status is unavailable. Structured output is bounded to 1 MiB, retaining the head and tail when truncated. Background tool-result details use `fromForeground`, replacing the old `auto` flag.
 
 ## Session lifecycle
 
 Background jobs are mirrored to sidecars in a private temporary directory keyed by the Pi session ID. Sessions do not see or kill one another's jobs.
 
-On `/reload`, background jobs survive and the new extension instance adopts them. Other session shutdowns kill running jobs and remove the session directory. Any still-active foreground calls are cancelled rather than handed off. Records from another host process are marked `orphaned` and never treated as live processes to signal. Stray directories from crashes are swept after seven days.
+On `/reload`, background jobs survive and the new extension instance adopts them. Other session shutdowns kill running jobs and remove the session directory. Any still-active foreground calls are cancelled rather than handed off. Running records from another host process are marked `orphaned` and never treated as live processes to signal. A job from this host whose process is gone but has no recorded exit status is marked `unknown`, not successful. Stray directories from crashes are swept after seven days.
 
 Supported platforms are Linux, macOS, and other POSIX systems. There are no runtime dependencies beyond the Pi host.
 

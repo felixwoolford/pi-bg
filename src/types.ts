@@ -3,7 +3,8 @@
  * No imports from pi packages: src/ typechecks and unit-tests standalone.
  */
 
-export type JobStatus = "running" | "done" | "failed" | "killed" | "orphaned";
+export type JobStatus = "running" | "done" | "failed" | "killed" | "orphaned" | "unknown";
+export type KillReason = "timeout" | "aborted" | "agent" | "user" | "shutdown";
 export type DeliveryMode = "notify" | "steer" | "followUp";
 
 export function isDeliveryMode(value: unknown): value is DeliveryMode {
@@ -46,8 +47,10 @@ export interface Execution {
   delivered: boolean;
   /** Time the full result was handed off or collected, not proof the model read it. */
   deliveredAt?: number;
-  /** Set when we killed it (timeout/abort/shell_kill), so exit reads as killed. */
-  killedByUs?: boolean;
+  /** First stop request that sent SIGKILL. Cleared if the observed exit was not SIGKILL. */
+  killReason?: KillReason;
+  /** Original deadline in seconds, even after transfer or reload. */
+  timeoutSec?: number;
 }
 
 /** A registered background execution, with a public session-monotonic id. */

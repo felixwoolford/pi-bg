@@ -5,8 +5,7 @@
  * written to a small JSON sidecar (atomically, temp + rename) so the status
  * tool still answers after a `/reload` re-instantiates the extension, and so a
  * job that outran the session can be reconciled: on load, a job still marked
- * running whose pid is no longer alive is settled as finished rather than shown
- * as forever-running.
+ * running whose pid is no longer alive is marked unknown if no exit was recorded.
  *
  * Scoped to one session via the base directory the caller supplies, so two pi
  * sessions never reconcile each other's jobs. Zero dependencies — node:fs/path.
@@ -28,10 +27,12 @@ export function isAlive(pid: number | null | undefined): boolean {
   }
 }
 
-function isJob(v: unknown): v is Job {
+const JOB_ID = /^(bg|fg)-(\d+)$/;
+
+function isJob(v: unknown, id: string): v is Job {
   return (
     isRecord(v) &&
-    typeof v.id === "string" &&
+    JOB_ID.test(id) && v.id === id &&
     typeof v.command === "string" &&
     typeof v.logPath === "string" &&
     typeof v.status === "string"
@@ -116,7 +117,7 @@ export class JobRegistry {
   readSidecar(id: string): Job | null {
     try {
       const raw = JSON.parse(readFileSync(join(this.baseDir, `${id}.json`), "utf8"));
-      return isJob(raw) ? raw : null;
+      return isJob(raw, id) ? raw : null;
     } catch {
       return null;
     }
@@ -127,7 +128,7 @@ export class JobRegistry {
    *
    *  - a record written by this same host process (a `/reload` keeps the host
    *    pid) is a genuine survivor — kept running if its pid is still alive so the
-   *    new instance can adopt it, settled to `done` if the process has since died;
+   *    new instance can adopt it, or marked `unknown` if it died without a recorded exit;
    *  - a record from any other host pid (another session that reused this dir, or
    *    a crashed one, or a pre-upgrade sidecar with no hostPid) is *not* ours: its
    *    pid may since belong to something unrelated, so we never treat it as
@@ -145,7 +146,7 @@ export class JobRegistry {
       if (!f.endsWith(".json")) continue;
       try {
         const raw = JSON.parse(readFileSync(join(this.baseDir, f), "utf8"));
-        if (!isJob(raw)) continue;
+        if (!isJob(raw, f.slice(0, -5))) continue;
         const job = raw;
         // Older versions did not record foreground/background state. Preserve
         // their existing visibility and IDs rather than guessing from the prefix
@@ -160,11 +161,15 @@ export class JobRegistry {
             job.status = "orphaned";
             job.endedAt = job.endedAt ?? Date.now();
           } else if (!isAlive(job.pid)) {
-            job.status = "done";
+            job.status = "unknown";
+            job.killReason = undefined;
             job.endedAt = job.endedAt ?? Date.now();
           }
+        } else if (job.status === "done" && job.exitCode == null) {
+          // Older versions could persist an unrecorded exit as a success.
+          job.status = "unknown";
         }
-        const match = /^(bg|fg)-(\d+)$/.exec(job.id);
+        const match = JOB_ID.exec(job.id);
         if (match) {
           const prefix = match[1] as "bg" | "fg";
           this.counters[prefix] = Math.max(this.counters[prefix], Number(match[2]));

@@ -11,6 +11,8 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import shellBackground from "../index.ts";
 import { DELIVERY_TYPE, READY_TYPE, STEERING_TYPE } from "../src/format.ts";
+import { JobRegistry } from "../src/registry.ts";
+import { killTree, spawnToFile } from "../src/spawn.ts";
 
 // Isolate from the developer's own settings: the extension reads
 // <agentDir>/shell-background.json, which would otherwise leak into every test
@@ -148,10 +150,18 @@ test("foreground commands return success, failure, timeout and abort without dup
     assert.equal(failed.isError, true);
     const timedOut = await bash.execute("timeout", { command: "sleep 10", timeout: 0.1 }, undefined, undefined, ctx);
     assert.equal(timedOut.details.status, "killed");
+    assert.match(timedOut.content[0].text, /^\[killed · timed out after 0\.1s · signal SIGKILL · /);
+    assert.equal(timedOut.structuredContent.kill_reason, "timeout");
     const controller = new AbortController();
     const aborted = bash.execute("abort", { command: "sleep 10" }, controller.signal, undefined, ctx);
     controller.abort();
-    assert.equal((await aborted).details.status, "killed");
+    const stopped = await aborted;
+    assert.equal(stopped.structuredContent.kill_reason, "aborted");
+    assert.match(stopped.content[0].text, /^\[killed · turn aborted · /);
+    const external = await bash.execute("external", { command: "kill -TERM $$" }, undefined, undefined, ctx);
+    assert.equal(external.structuredContent.exit_code, 143);
+    assert.equal(external.structuredContent.kill_reason, undefined);
+    assert.match(external.content[0].text, /^\[killed · signal SIGTERM · /);
     assert.equal(h.sent.length, 0, "foreground results are not delivered again");
     const list = await h.tools.get("shell_status")!.execute("list", {});
     assert.match(list.content[0].text, /No background commands/);
@@ -270,10 +280,20 @@ test("jobs register only on backgrounding, with independent counters that surviv
     assert.equal(notices.at(-1), "Killing fg-2.");
     const killed = await b.tools.get("shell_kill")!.execute("kill", { id: "fg-1" });
     assert.equal(killed.details.id, "fg-1");
-    await waitFor(async () => (await b.tools.get("shell_status")!.execute("status", { id: "fg-1" })).details.status === "killed", 6000);
+    await show("kill fg-1", ctxB);
+    const status = b.tools.get("shell_status")!;
+    await waitFor(async () => (await status.execute("status", { id: "fg-1" })).details.status === "killed", 6000);
+    const adopted = await status.execute("status", { id: "fg-1" });
+    assert.match(adopted.content[0].text, /^\[fg-1 · killed · stopped with shell_kill · /);
+    assert.equal(adopted.structuredContent.kill_reason, "agent", "the first stop request wins");
+    assert.equal(JSON.parse(readFileSync(join(regDir, "fg-1.json"), "utf8")).killReason, "agent");
+    const local = await status.execute("status", { id: "fg-2" });
+    assert.match(local.content[0].text, /^\[fg-2 · killed · stopped by the user · /);
+    assert.equal(local.structuredContent.kill_reason, "user");
   } finally {
-    await teardown(a, ctxA);
+    // The replacement owns the surviving background jobs after handoff.
     await teardown(b, ctxB);
+    await teardown(a, ctxA);
     await rmDir(cwd);
     await rmDir(regDir);
   }
@@ -302,6 +322,8 @@ test("foreground executions stay private, do not consume the background cap, and
     const stopped = await running;
     assert.equal(stopped.details.status, "killed");
     assert.equal(stopped.details.id, undefined);
+    assert.equal(stopped.structuredContent.kill_reason, "shutdown");
+    assert.match(stopped.content[0].text, /^\[killed · session ended · /);
   } finally {
     await teardown(h, ctx);
     await running;
@@ -337,21 +359,59 @@ test("already-aborted calls and invalid timeouts do not start a command", async 
   }
 });
 
-test("explicit background jobs retain their timeout but detach from the turn's abort signal", async () => {
+test("a background job ignores turn aborts but reports its deadline across reload", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "sbg-explicit-timeout-"));
+  const { id: sid, regDir } = uniqueSession();
+  const a = harness();
+  const b = harness();
+  const ctx = makeCtx(cwd, false, sid);
+  try {
+    shellBackground(a.pi);
+    await a.handlers.get("session_start")!({ type: "session_start" }, ctx);
+    const controller = new AbortController();
+    const started = await a.tools.get("bash")!.execute("background", { command: "sleep 10", background: true, timeout: 0.5 }, controller.signal, undefined, ctx);
+    controller.abort();
+    await a.handlers.get("session_shutdown")!({ reason: "reload" }, ctx);
+    shellBackground(b.pi);
+    await b.handlers.get("session_start")!({ reason: "reload" }, ctx);
+    const status = b.tools.get("shell_status")!;
+    assert.equal((await status.execute("running", { id: started.details.id })).details.status, "running");
+    await waitFor(() => b.sent.length === 1, 4000);
+    assert.match(b.sent[0].content, /: killed \(timed out after 0\.5s\)\.$/);
+    assert.equal(b.sent[0].details.killReason, "timeout");
+    assert.equal(a.sent.length, 0);
+    const final = await status.execute("finished", { id: started.details.id });
+    assert.match(final.content[0].text, /^\[bg-1 · killed · timed out after 0\.5s · /);
+    assert.equal(final.structuredContent.exit_code, 137);
+    assert.equal(final.structuredContent.kill_reason, "timeout");
+  } finally {
+    await teardown(b, ctx);
+    await rmDir(cwd);
+    await rmDir(regDir);
+  }
+});
+
+test("a reload survivor that disappears without an exit record is reported as unknown", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "sbg-missing-exit-"));
   const { id: sid, regDir } = uniqueSession();
   const h = harness();
   const ctx = makeCtx(cwd, false, sid);
+  const registry = new JobRegistry(regDir);
+  const execution = registry.createExecution("exec sleep 10", cwd);
+  // No extension exit handler for this process: leave only the running record.
+  const child = spawnToFile("/bin/sh", ["-c"], execution.command, cwd, process.env, execution.logPath);
+  const job = registry.register({ ...execution, pid: child.pid }, false);
   try {
     shellBackground(h.pi);
-    await h.handlers.get("session_start")!({ type: "session_start" }, ctx);
-    const controller = new AbortController();
-    const started = await h.tools.get("bash")!.execute("background", { command: "sleep 10", background: true, timeout: 0.5 }, controller.signal, undefined, ctx);
-    controller.abort();
+    await h.handlers.get("session_start")!({ reason: "reload" }, ctx);
     const status = h.tools.get("shell_status")!;
-    assert.equal((await status.execute("running", { id: started.details.id })).details.status, "running");
-    await waitFor(async () => (await status.execute("finished", { id: started.details.id })).details.status === "killed", 3000);
-    assert.equal((await status.execute("code", { id: started.details.id })).structuredContent.exit_code, 137);
+    assert.equal((await status.execute("running", { id: job.id })).details.status, "running");
+    assert.equal(killTree(child.pid), true);
+    await Promise.all([child.exit, waitFor(() => h.sent.length === 1, 4000)]);
+    assert.match(h.sent[0].content, /: outcome unknown \(exit not recorded\)\.$/);
+    const final = await status.execute("finished", { id: job.id });
+    assert.equal(final.structuredContent.status, "unknown");
+    assert.equal(final.structuredContent.exit_code, undefined);
   } finally {
     await teardown(h, ctx);
     await rmDir(cwd);
@@ -568,6 +628,7 @@ test("a user-transferred command detaches from abort but retains its original ti
     await waitFor(async () => (await shellStatus.execute("p", { id: jobId })).details.status !== "running", 6000);
     const final = await shellStatus.execute("f", { id: jobId });
     assert.equal(final.details.status, "killed", "the surviving timeout killed the backgrounded job");
+    assert.equal(final.structuredContent.kill_reason, "timeout");
   } finally {
     await teardown(h, ctx);
     await rmDir(cwd);
@@ -673,6 +734,7 @@ test("quit kills a running job and records it killed (finding f078 complement)",
     await h.handlers.get("session_shutdown")!({ type: "session_shutdown", reason: "quit" }, ctx);
     const status = await h.tools.get("shell_status")!.execute("s", { id: jobId });
     assert.equal(status.details.status, "killed", "the quit-killed job is recorded killed");
+    assert.equal(status.structuredContent.kill_reason, "shutdown");
     assert.equal(existsSync(regDir), false, "and the session's registry dir is cleaned up");
   } finally {
     await rmDir(cwd);

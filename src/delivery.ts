@@ -24,9 +24,12 @@ export function createDeliveryController(pi: Pick<ExtensionAPI, "sendMessage">, 
   function resultMessage(job: Job): Omit<CustomMessageEntryDraft, "type"> {
     return {
       customType: DELIVERY_TYPE,
-      content: deliveryMessage(job.id, formatResult(job, options.getSettings().tailBytes)),
+      content: deliveryMessage(job, formatResult(job, options.getSettings().tailBytes)),
       display: true,
-      details: { id: job.id, status: job.status, exitCode: job.exitCode },
+      details: {
+        id: job.id, status: job.status, exitCode: job.exitCode,
+        ...(job.status === "killed" && job.killReason ? { killReason: job.killReason } : {}),
+      },
     };
   }
 
@@ -67,7 +70,7 @@ export function createDeliveryController(pi: Pick<ExtensionAPI, "sendMessage">, 
       // continued without collecting. Full output remains pending.
       pi.sendMessage({
         customType: READY_TYPE,
-        content: readyMessage(notices.map((job) => job.id)),
+        content: readyMessage(notices),
         display: true,
         details: { ids: notices.map((job) => job.id) },
       }, { deliverAs: "steer", triggerTurn: true });
@@ -82,12 +85,8 @@ export function createDeliveryController(pi: Pick<ExtensionAPI, "sendMessage">, 
   function schedule(job: Job, exit: Promise<unknown>): void {
     exit
       .then(() => {
-        // After reload, only flush final status for the new instance to read.
-        // Never mark delivered or send through the old instance's stale API.
-        if (options.isHandedOff()) {
-          options.persist(job);
-          return;
-        }
+        // The exit handler already persisted the result. enqueue() ignores
+        // handed-off jobs so the old instance never sends through its stale API.
         enqueue(job);
       })
       .catch(() => {

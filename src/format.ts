@@ -13,15 +13,44 @@ function secs(ms: number): string {
   return s < 60 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
 }
 
+function stopLabel(job: Execution): string | undefined {
+  switch (job.killReason) {
+    case "timeout": return job.timeoutSec === undefined ? "timed out" : `timed out after ${job.timeoutSec}s`;
+    case "aborted": return "turn aborted";
+    case "agent": return "stopped with shell_kill";
+    case "user": return "stopped by the user";
+    case "shutdown": return "session ended";
+  }
+}
+
 /** Foreground results have no public job id. */
 export function header(job: Execution): string {
-  const id = job.id ? `${job.id} · ` : "";
-  const duration = secs(Math.max(0, (job.endedAt ?? Date.now()) - job.startedAt));
-  if (job.status === "running") return `[${id}running · ${duration}]`;
-  const verdict = job.status === "orphaned"
-    ? "orphaned (another session)"
-    : job.signal ? `signal ${job.signal}` : job.status === "killed" ? "killed" : `exit ${job.exitCode ?? "?"}`;
-  return `[${id}${job.status} · ${verdict} · ${duration}]`;
+  const parts = [job.id, job.status];
+  if (job.status === "killed") {
+    parts.push(stopLabel(job), job.signal ? `signal ${job.signal}` : undefined);
+  } else if (job.status === "unknown") {
+    parts.push("exit not recorded");
+  } else if (job.status === "orphaned") {
+    parts.push("another host process");
+  } else if (job.status !== "running") {
+    parts.push(`exit ${job.exitCode ?? "?"}`);
+  }
+  parts.push(secs(Math.max(0, (job.endedAt ?? Date.now()) - job.startedAt)));
+  return `[${parts.filter(Boolean).join(" · ")}]`;
+}
+
+function outcome(job: Job): string {
+  switch (job.status) {
+    case "running": return "still running";
+    case "done": return job.exitCode === 0 ? "succeeded (exit 0)" : "outcome unknown (exit not recorded)";
+    case "failed": return `failed (exit ${job.exitCode ?? "?"})`;
+    case "killed": {
+      const why = stopLabel(job) ?? (job.signal ? `signal ${job.signal}` : undefined);
+      return why ? `killed (${why})` : "killed";
+    }
+    case "unknown": return "outcome unknown (exit not recorded)";
+    case "orphaned": return "orphaned (another host process)";
+  }
 }
 
 /** A cleaned byte-bounded tail; no line selection, deduplication, or report rewriting. */
@@ -149,21 +178,29 @@ export function backgroundedResult(input: BackgroundedInput): BackgroundedResult
   };
 }
 
-/** How a finished background job introduces itself when it arrives unasked. */
-export function deliveryMessage(id: string, body: string): string {
+/** A finished result arrives in a user-role message, but its output is only data. */
+export function deliveryMessage(job: Job, body: string): string {
+  // Prevent literal copies of either wrapper tag from being mistaken for our
+  // delimiters. This does not make the rest of the command output trusted.
+  const escaped = body.trim().replace(/<(?=\s*\/?\s*shell_background_)/gi, "&lt;");
   return [
-    `<shell_background_result id="${id}">`,
-    body.trim(),
+    `<shell_background_result id="${job.id}">`,
+    escaped,
     `</shell_background_result>`,
     "",
-    `Completed result for ${id}, a command you sent to the background.`,
+    `shell-background result for ${job.id}: ${outcome(job)}.`,
   ].join("\n");
 }
 
-/** A short availability notice, without the command's output or a repeated reminder. */
-export function readyMessage(ids: string[]): string {
-  return `Background result${ids.length === 1 ? "" : "s"} ready: ${ids.join(", ")}. ` +
-    "Use shell_status if useful now; otherwise the full result will arrive as a follow-up.";
+/** A one-time availability notice, with outcomes but no command output. */
+export function readyMessage(jobs: Job[]): string {
+  return [
+    `<shell_background_notice ids="${jobs.map((job) => job.id).join(",")}">`,
+    `Ready: ${jobs.map((job) => `${job.id} ${outcome(job)}`).join("; ")}.`,
+    `</shell_background_notice>`,
+    "",
+    "Notice from shell-background. Use shell_status to collect now, or wait for the full result as a follow-up.",
+  ].join("\n");
 }
 
 /** The custom-message type a delivered result travels under. */
